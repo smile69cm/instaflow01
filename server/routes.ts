@@ -113,6 +113,21 @@ export async function registerRoutes(
       res.status(200).end();
     });
 
+  // Configuration endpoint — returns deployment URLs needed for Meta App setup
+  app.get("/api/config/urls", (req, res) => {
+    const host = process.env.NEXT_PUBLIC_HOST_URL || (() => {
+      const h = req.get("host") || "localhost:5000";
+      const secure = req.protocol === "https" || h.includes(".replit.dev") || h.includes(".replit.app") || h.includes(".vercel.app");
+      return `${secure ? "https" : "http"}://${h}`;
+    })();
+    res.json({
+      webhookUrl: `${host}/api/webhooks/instagram`,
+      instagramOAuthCallback: `${host}/api/instagram/oauth/callback`,
+      facebookOAuthCallback: `${host}/api/facebook/oauth/callback`,
+      webhookVerifyToken: process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN ? "✓ set" : "⚠ not set – add INSTAGRAM_WEBHOOK_VERIFY_TOKEN secret",
+    });
+  });
+
   // Root-level health endpoint for UptimeRobot monitoring
   app.route("/health")
     .get((_req, res) => {

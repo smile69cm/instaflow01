@@ -283,144 +283,6 @@ export interface SendDMOptions {
   pageAccessToken?: string;
 }
 
-export async function sendDirectMessage(
-  accessTokenOrOptions: string | SendDMOptions, 
-  recipientId?: string, 
-  message?: string, 
-  buttons?: DMButton[]
-) {
-  let options: SendDMOptions;
-  
-  if (typeof accessTokenOrOptions === 'string') {
-    options = {
-      accessToken: accessTokenOrOptions,
-      recipientId: recipientId!,
-      message: message!,
-      buttons
-    };
-  } else {
-    options = accessTokenOrOptions;
-  }
-
-  const { accessToken, igBusinessAccountId, pageAccessToken } = options;
-  const finalRecipientId = options.recipientId;
-  const finalMessage = options.message;
-  const finalButtons = options.buttons;
-  
-  const tokenToUse = pageAccessToken || accessToken;
-  
-  try {
-    console.log("Sending Instagram DM to:", finalRecipientId);
-    console.log("Message:", finalMessage);
-    console.log("Buttons:", finalButtons);
-    console.log("Using IG Business Account ID:", igBusinessAccountId || "not provided (using /me)");
-    console.log("Using page token:", pageAccessToken ? "yes" : "no (using access token)");
-    
-    let messagePayload: any;
-    
-    if (finalButtons && finalButtons.length > 0) {
-      messagePayload = {
-        attachment: {
-          type: "template",
-          payload: {
-            template_type: "generic",
-            elements: [{
-              title: finalMessage.substring(0, 80),
-              subtitle: finalMessage.length > 80 ? finalMessage.substring(80, 160) : undefined,
-              buttons: finalButtons.slice(0, 3).map(btn => ({
-                type: "web_url",
-                url: btn.url,
-                title: btn.title.substring(0, 20)
-              }))
-            }]
-          }
-        }
-      };
-    } else {
-      messagePayload = { text: finalMessage };
-    }
-    
-    const endpoint = igBusinessAccountId 
-      ? `${FACEBOOK_GRAPH_URL}/${igBusinessAccountId}/messages`
-      : `${INSTAGRAM_GRAPH_URL}/me/messages`;
-    
-    console.log("Using endpoint:", endpoint);
-    
-    const response = await axios.post(endpoint, {
-      recipient: { id: finalRecipientId },
-      message: messagePayload
-    }, {
-      headers: {
-        Authorization: `Bearer ${tokenToUse}`,
-        "Content-Type": "application/json"
-      }
-    });
-
-    console.log("DM sent successfully:", response.data);
-    return response.data;
-  } catch (error: any) {
-    const errorData = error?.response?.data?.error;
-    console.error("Error sending DM:", errorData || error?.message);
-    console.error("Status:", error?.response?.status);
-    console.error("Recipient ID:", finalRecipientId);
-    console.error("Full error response:", JSON.stringify(error?.response?.data, null, 2));
-    
-    // Build a text fallback that includes any button URLs as readable links
-    let fallbackMessage = finalMessage;
-    if (finalButtons && finalButtons.length > 0) {
-      fallbackMessage += "\n\n";
-      for (const btn of finalButtons) {
-        fallbackMessage += btn.title ? `${btn.title}\n${btn.url}\n\n` : `${btn.url}\n\n`;
-      }
-      fallbackMessage = fallbackMessage.trim();
-    }
-
-    if (igBusinessAccountId && !pageAccessToken) {
-      console.log("Retrying with Instagram Graph API endpoint...");
-      try {
-        const fallbackResponse = await axios.post(`${INSTAGRAM_GRAPH_URL}/me/messages`, {
-          recipient: { id: finalRecipientId },
-          message: { text: fallbackMessage }
-        }, {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            "Content-Type": "application/json"
-          }
-        });
-        console.log("Fallback DM sent successfully:", fallbackResponse.data);
-        return fallbackResponse.data;
-      } catch (fallbackError: any) {
-        console.error("Instagram Graph API fallback also failed:", fallbackError?.response?.data?.error || fallbackError?.message);
-      }
-    }
-    
-    if (finalButtons && finalButtons.length > 0) {
-      console.log("Retrying without button template (text with links)...");
-      try {
-        const textOnlyEndpoint = igBusinessAccountId 
-          ? `${FACEBOOK_GRAPH_URL}/${igBusinessAccountId}/messages`
-          : `${INSTAGRAM_GRAPH_URL}/me/messages`;
-          
-        const textOnlyResponse = await axios.post(textOnlyEndpoint, {
-          recipient: { id: finalRecipientId },
-          message: { text: fallbackMessage }
-        }, {
-          headers: {
-            Authorization: `Bearer ${tokenToUse}`,
-            "Content-Type": "application/json"
-          }
-        });
-        console.log("Text-with-links DM sent successfully:", textOnlyResponse.data);
-        return textOnlyResponse.data;
-      } catch (textError: any) {
-        console.error("Text-with-links fallback also failed:", textError?.response?.data?.error || textError?.message);
-      }
-    }
-    
-    throw error;
-  }
-}
-
 export interface SendDMWithButtonsOptions {
   accessToken: string;
   recipientId: string;
@@ -430,68 +292,254 @@ export interface SendDMWithButtonsOptions {
   pageAccessToken?: string;
 }
 
-export async function sendDirectMessageWithButtons(
-  accessTokenOrOptions: string | SendDMWithButtonsOptions, 
-  recipientId?: string, 
-  message?: string, 
-  links?: DMLink[]
-) {
-  let options: SendDMWithButtonsOptions;
-  
-  if (typeof accessTokenOrOptions === 'string') {
-    options = {
-      accessToken: accessTokenOrOptions,
-      recipientId: recipientId!,
-      message: message!,
-      links
-    };
-  } else {
-    options = accessTokenOrOptions;
-  }
-  
-  const buttons: DMButton[] = [];
-  
-  if (options.links && options.links.length > 0) {
-    for (const link of options.links) {
-      if (link.isButton) {
-        buttons.push({
-          type: "web_url",
-          url: link.url,
-          title: link.label || "Open link"
-        });
+// ─────────────────────────────────────────────
+// Internal helpers
+// ─────────────────────────────────────────────
+
+/** Post a single payload to one endpoint. Throws on failure. */
+async function postToEndpoint(
+  endpoint: string,
+  token: string,
+  recipientId: string,
+  payload: Record<string, unknown>
+): Promise<unknown> {
+  const response = await axios.post(
+    endpoint,
+    { recipient: { id: recipientId }, message: payload },
+    { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } }
+  );
+  return response.data;
+}
+
+/**
+ * Attempt to send a Generic Template (web_url buttons).
+ * Returns the API response on success, throws on failure.
+ *
+ * Rules enforced by Instagram/Meta:
+ *  - title     max 80 chars
+ *  - subtitle  max 80 chars
+ *  - buttons   max 3 per element
+ *  - btn.title max 20 chars
+ */
+async function tryGenericTemplate(
+  endpoint: string,
+  token: string,
+  recipientId: string,
+  messageText: string,
+  buttons: DMButton[]
+): Promise<unknown> {
+  const title = messageText.substring(0, 80);
+  const subtitle = messageText.length > 80 ? messageText.substring(80, 160) : undefined;
+
+  const payload: Record<string, unknown> = {
+    attachment: {
+      type: "template",
+      payload: {
+        template_type: "generic",
+        elements: [
+          {
+            title,
+            ...(subtitle ? { subtitle } : {}),
+            buttons: buttons.slice(0, 3).map((btn) => ({
+              type: "web_url",
+              url: btn.url,
+              title: btn.title.substring(0, 20),
+            })),
+          },
+        ],
+      },
+    },
+  };
+
+  return postToEndpoint(endpoint, token, recipientId, payload);
+}
+
+/** Send a plain-text message to one endpoint. */
+async function sendPlainText(
+  endpoint: string,
+  token: string,
+  recipientId: string,
+  text: string
+): Promise<unknown> {
+  return postToEndpoint(endpoint, token, recipientId, { text });
+}
+
+/**
+ * Core DM sender.
+ *
+ * Strategy when buttons are present:
+ *  1. PRIMARY  – Generic Template via primary endpoint (ig-business or /me)
+ *  2. FALLBACK – If template fails:
+ *       a. Send the message text as plain text
+ *       b. Send each button link as a separate message: "[Label]: [URL]"
+ *     Both fallback steps try the primary endpoint first, then the alternate.
+ */
+async function coreSendDM(
+  recipientId: string,
+  messageText: string,
+  buttons: DMButton[] | undefined,
+  primaryEndpoint: string,
+  primaryToken: string,
+  altEndpoint?: string,
+  altToken?: string
+): Promise<unknown> {
+  // ── No buttons → plain text ──────────────────────────────────────────────
+  if (!buttons || buttons.length === 0) {
+    try {
+      return await sendPlainText(primaryEndpoint, primaryToken, recipientId, messageText);
+    } catch (err: any) {
+      if (altEndpoint && altToken) {
+        console.log("Plain text primary failed, trying alternate endpoint...");
+        return await sendPlainText(altEndpoint, altToken, recipientId, messageText);
       }
+      throw err;
     }
   }
-  
-  if (buttons.length > 0) {
-    return sendDirectMessage({
-      accessToken: options.accessToken,
-      recipientId: options.recipientId,
-      message: options.message,
-      buttons,
-      igBusinessAccountId: options.igBusinessAccountId,
-      pageAccessToken: options.pageAccessToken
-    });
-  } else {
-    let fullMessage = options.message;
-    if (options.links && options.links.length > 0) {
-      fullMessage += "\n\n";
-      for (const link of options.links) {
-        if (link.label) {
-          fullMessage += `${link.label}\n${link.url}\n\n`;
-        } else {
-          fullMessage += `${link.url}\n\n`;
+
+  // ── Buttons present → try Generic Template first ─────────────────────────
+  console.log(`Attempting Generic Template with ${buttons.length} button(s) for recipient ${recipientId}`);
+
+  try {
+    const result = await tryGenericTemplate(primaryEndpoint, primaryToken, recipientId, messageText, buttons);
+    console.log("Generic Template sent successfully:", result);
+    return result;
+  } catch (templateErr: any) {
+    const errMsg = templateErr?.response?.data?.error?.message || templateErr?.message;
+    console.warn(`Generic Template failed (${errMsg}). Falling back to plain-text + link messages.`);
+
+    // Try alternate endpoint for the template before giving up on it
+    if (altEndpoint && altToken) {
+      try {
+        const altResult = await tryGenericTemplate(altEndpoint, altToken, recipientId, messageText, buttons);
+        console.log("Generic Template sent via alternate endpoint:", altResult);
+        return altResult;
+      } catch (altErr: any) {
+        console.warn("Generic Template also failed on alternate endpoint. Using text fallback.");
+      }
+    }
+
+    // ── Text fallback: message + per-button link messages ───────────────────
+    let lastResult: unknown;
+
+    // Step 1: send the main message text
+    try {
+      lastResult = await sendPlainText(primaryEndpoint, primaryToken, recipientId, messageText);
+    } catch (e: any) {
+      if (altEndpoint && altToken) {
+        lastResult = await sendPlainText(altEndpoint, altToken, recipientId, messageText);
+      } else throw e;
+    }
+
+    // Step 2: send each button as "[Label]: [URL]"
+    for (const btn of buttons) {
+      const linkMsg = `${btn.title}: ${btn.url}`;
+      try {
+        lastResult = await sendPlainText(primaryEndpoint, primaryToken, recipientId, linkMsg);
+        console.log(`Sent button link as text: ${linkMsg}`);
+      } catch (e: any) {
+        if (altEndpoint && altToken) {
+          try {
+            lastResult = await sendPlainText(altEndpoint, altToken, recipientId, linkMsg);
+          } catch (e2: any) {
+            console.error(`Failed to send button link "${btn.title}":`, e2?.response?.data?.error || e2?.message);
+          }
         }
       }
     }
-    return sendDirectMessage({
-      accessToken: options.accessToken,
-      recipientId: options.recipientId,
-      message: fullMessage.trim(),
-      igBusinessAccountId: options.igBusinessAccountId,
-      pageAccessToken: options.pageAccessToken
-    });
+
+    return lastResult;
   }
+}
+
+// ─────────────────────────────────────────────
+// Public API
+// ─────────────────────────────────────────────
+
+/**
+ * Send a DM — optionally with web_url buttons via Generic Template.
+ * Tries Facebook Graph API endpoint first, falls back to Instagram Graph API.
+ */
+export async function sendDirectMessage(
+  accessTokenOrOptions: string | SendDMOptions,
+  recipientId?: string,
+  message?: string,
+  buttons?: DMButton[]
+): Promise<unknown> {
+  let options: SendDMOptions;
+
+  if (typeof accessTokenOrOptions === "string") {
+    options = { accessToken: accessTokenOrOptions, recipientId: recipientId!, message: message!, buttons };
+  } else {
+    options = accessTokenOrOptions;
+  }
+
+  const { accessToken, igBusinessAccountId, pageAccessToken } = options;
+  const tokenToUse = pageAccessToken || accessToken;
+
+  const primaryEndpoint = igBusinessAccountId
+    ? `${FACEBOOK_GRAPH_URL}/${igBusinessAccountId}/messages`
+    : `${INSTAGRAM_GRAPH_URL}/me/messages`;
+
+  const altEndpoint = igBusinessAccountId ? `${INSTAGRAM_GRAPH_URL}/me/messages` : undefined;
+  const altToken = igBusinessAccountId ? accessToken : undefined;
+
+  console.log(`Sending DM to ${options.recipientId} via ${primaryEndpoint}`);
+
+  return coreSendDM(
+    options.recipientId,
+    options.message,
+    options.buttons,
+    primaryEndpoint,
+    tokenToUse,
+    altEndpoint,
+    altToken
+  );
+}
+
+/**
+ * Send a DM with optional DMLink[] configuration.
+ * Links marked isButton=true are sent as Generic Template buttons.
+ * Plain links (no isButton) are appended to the message text.
+ */
+export async function sendDirectMessageWithButtons(
+  accessTokenOrOptions: string | SendDMWithButtonsOptions,
+  recipientId?: string,
+  message?: string,
+  links?: DMLink[]
+): Promise<unknown> {
+  let options: SendDMWithButtonsOptions;
+
+  if (typeof accessTokenOrOptions === "string") {
+    options = { accessToken: accessTokenOrOptions, recipientId: recipientId!, message: message!, links };
+  } else {
+    options = accessTokenOrOptions;
+  }
+
+  const buttonLinks: DMButton[] = [];
+  const plainLinks: DMLink[] = [];
+
+  for (const link of options.links || []) {
+    if (link.isButton && link.label) {
+      buttonLinks.push({ type: "web_url", url: link.url, title: link.label });
+    } else {
+      plainLinks.push(link);
+    }
+  }
+
+  // Append non-button links to the message text
+  let fullMessage = options.message;
+  if (plainLinks.length > 0) {
+    fullMessage += "\n\n" + plainLinks.map((l) => (l.label ? `${l.label}: ${l.url}` : l.url)).join("\n");
+  }
+
+  return sendDirectMessage({
+    accessToken: options.accessToken,
+    recipientId: options.recipientId,
+    message: fullMessage.trim(),
+    buttons: buttonLinks.length > 0 ? buttonLinks : undefined,
+    igBusinessAccountId: options.igBusinessAccountId,
+    pageAccessToken: options.pageAccessToken,
+  });
 }
 
 export async function getUserMedia(accessToken: string, userId: string) {
