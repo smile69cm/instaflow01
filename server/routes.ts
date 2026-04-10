@@ -146,7 +146,36 @@ export async function registerRoutes(
     }
   });
 
-  // Apply Clerk middleware globally (after health endpoints)
+  // ========================================
+  // INSTAGRAM WEBHOOK ROUTES (must be BEFORE Clerk middleware)
+  // Meta sends unauthenticated requests — Clerk must not intercept these
+  // ========================================
+
+  // Webhook verification (GET) — called by Meta to verify the endpoint
+  app.get("/api/webhooks/instagram", (req, res) => {
+    const mode = req.query["hub.mode"];
+    const token = req.query["hub.verify_token"];
+    const challenge = req.query["hub.challenge"];
+
+    const expectedToken = process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN;
+
+    console.log("[Webhook] Verification attempt:", {
+      mode,
+      tokenReceived: token,
+      expectedToken: expectedToken ? `${String(expectedToken).slice(0, 4)}...` : "NOT SET",
+      match: token === expectedToken,
+    });
+
+    if (mode === "subscribe" && token === expectedToken) {
+      console.log("[Webhook] Verified successfully — responding with challenge");
+      res.status(200).send(challenge);
+    } else {
+      console.warn("[Webhook] Verification FAILED — returning 403");
+      res.sendStatus(403);
+    }
+  });
+
+  // Apply Clerk middleware globally (after webhook routes)
   app.use(clerk);
 
   // ========================================
@@ -871,22 +900,8 @@ export async function registerRoutes(
   });
 
   // ========================================
-  // INSTAGRAM WEBHOOK ROUTES
+  // INSTAGRAM WEBHOOK POST HANDLER
   // ========================================
-
-  // Webhook verification (GET)
-  app.get("/api/webhooks/instagram", (req, res) => {
-    const mode = req.query["hub.mode"];
-    const token = req.query["hub.verify_token"];
-    const challenge = req.query["hub.challenge"];
-
-    if (mode === "subscribe" && token === process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN) {
-      console.log("Webhook verified");
-      res.status(200).send(challenge);
-    } else {
-      res.sendStatus(403);
-    }
-  });
 
   // Webhook handler (POST)
   app.post("/api/webhooks/instagram", async (req, res) => {
