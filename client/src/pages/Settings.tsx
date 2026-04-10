@@ -18,6 +18,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import { useApiClient } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
+import { INSTAGRAM_CONFIG } from "@/lib/config";
 
 export default function Settings() {
   const api = useApiClient();
@@ -57,17 +58,11 @@ export default function Settings() {
     disconnectMutation.mutate(accountId);
   };
 
-  const { data: oauthConfig } = useQuery({
-    queryKey: ["instagram-oauth-url"],
-    queryFn: () => api.get("/instagram/oauth/url"),
-  });
-
-  const callbackUrl = oauthConfig?.callbackUrl || "";
+  const redirectUri = `${window.location.origin}/api/instagram/oauth/callback`;
 
   const handleCopyRedirectUri = async () => {
-    if (!callbackUrl) return;
     try {
-      await navigator.clipboard.writeText(callbackUrl);
+      await navigator.clipboard.writeText(redirectUri);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch (err) {
@@ -76,15 +71,19 @@ export default function Settings() {
   };
 
   const handleConnectInstagram = () => {
-    if (!oauthConfig?.authUrl) {
-      console.error("OAuth URL not available");
+    const clientId = INSTAGRAM_CONFIG.clientId;
+    if (!clientId) {
+      toast({
+        title: "Configuration Error",
+        description: "Instagram Client ID is not configured.",
+        variant: "destructive",
+      });
       return;
     }
-    
-    console.log("Instagram OAuth URL:", oauthConfig.authUrl);
-    console.log("Redirect URI:", oauthConfig.callbackUrl);
-    
-    window.location.href = oauthConfig.authUrl;
+
+    const scope = INSTAGRAM_CONFIG.scope;
+    const authUrl = `https://www.instagram.com/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${scope}&response_type=code`;
+    window.location.href = authUrl;
   };
 
   return (
@@ -103,26 +102,24 @@ export default function Settings() {
               <CardDescription>Manage your social media connections.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              {callbackUrl && (
-                <Alert className="mb-4 border-blue-200 bg-blue-50">
-                  <AlertCircle className="h-4 w-4 text-blue-600" />
-                  <AlertDescription className="text-blue-800">
-                    <p className="font-medium mb-2">Meta Developer Console Setup</p>
-                    <p className="text-sm mb-2">Add this exact URL to your Meta App's "Valid OAuth Redirect URIs":</p>
-                    <div className="flex items-center gap-2 bg-white rounded-md p-2 border">
-                      <code className="text-xs flex-1 break-all" data-testid="text-redirect-uri">{callbackUrl}</code>
-                      <Button 
-                        variant="ghost" 
-                        size="sm" 
-                        onClick={handleCopyRedirectUri}
-                        data-testid="button-copy-redirect-uri"
-                      >
-                        {copied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
-                      </Button>
-                    </div>
-                  </AlertDescription>
-                </Alert>
-              )}
+              <Alert className="mb-4 border-blue-200 bg-blue-50">
+                <AlertCircle className="h-4 w-4 text-blue-600" />
+                <AlertDescription className="text-blue-800">
+                  <p className="font-medium mb-2">Meta Developer Console Setup</p>
+                  <p className="text-sm mb-2">Add this exact URL to your Meta App's "Valid OAuth Redirect URIs":</p>
+                  <div className="flex items-center gap-2 bg-white rounded-md p-2 border">
+                    <code className="text-xs flex-1 break-all" data-testid="text-redirect-uri">{redirectUri}</code>
+                    <Button 
+                      variant="ghost" 
+                      size="sm" 
+                      onClick={handleCopyRedirectUri}
+                      data-testid="button-copy-redirect-uri"
+                    >
+                      {copied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
+                    </Button>
+                  </div>
+                </AlertDescription>
+              </Alert>
 
               {instagramAccounts.length > 0 ? (
                 instagramAccounts.map((account: any) => (
