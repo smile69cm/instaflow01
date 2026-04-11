@@ -23,6 +23,19 @@ app.use(
 
 app.use(express.urlencoded({ extended: false }));
 
+// ── Health check endpoints (no auth, no DB) — used by Render & Uptime Robot ──
+app.route("/health")
+  .get((_req, res) => { res.json({ status: "ok", timestamp: new Date().toISOString() }); })
+  .head((_req, res) => { res.status(200).end(); });
+
+app.route("/api/health")
+  .get((_req, res) => { res.json({ status: "ok", timestamp: new Date().toISOString() }); })
+  .head((_req, res) => { res.status(200).end(); });
+
+app.all("/ping", (req, res) => {
+  req.method === "HEAD" ? res.status(200).end() : res.send("pong");
+});
+
 export function log(message: string, source = "express") {
   const formattedTime = new Date().toLocaleTimeString("en-US", {
     hour: "numeric",
