@@ -1,9 +1,35 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
+import crypto from "crypto";
 import { storage } from "./storage";
 import { clerk, protectedRoute } from "./lib/clerk";
 import { generateContent, generateAutoReply } from "./lib/openai";
 import { exchangeCodeForToken, getInstagramUserInfo, getLongLivedToken, refreshLongLivedToken, getInstagramCallbackUrl, getUserMedia, sendPrivateReply, getCommentDetails, getFacebookCallbackUrl, exchangeFacebookCodeForToken, getFacebookLongLivedToken, getFacebookPages, getInstagramBusinessAccount, replyToComment, sendDirectMessage, sendDirectMessageWithButtons, lookupInstagramUserId, type DMLink } from "./lib/instagram";
+
+function getStateSecret(): string {
+  return process.env.INSTAGRAM_CLIENT_SECRET || process.env.CLERK_SECRET_KEY || "instaflow-state-secret";
+}
+
+function generateOAuthState(userId: string): string {
+  const ts = Date.now().toString();
+  const data = `${userId}.${ts}`;
+  const hmac = crypto.createHmac("sha256", getStateSecret()).update(data).digest("hex");
+  return Buffer.from(JSON.stringify({ userId, ts, hmac })).toString("base64url");
+}
+
+function verifyOAuthState(state: string): string | null {
+  try {
+    const { userId, ts, hmac } = JSON.parse(Buffer.from(state, "base64url").toString());
+    const data = `${userId}.${ts}`;
+    const expectedHmac = crypto.createHmac("sha256", getStateSecret()).update(data).digest("hex");
+    if (hmac.length !== expectedHmac.length) return null;
+    if (!crypto.timingSafeEqual(Buffer.from(hmac, "hex"), Buffer.from(expectedHmac, "hex"))) return null;
+    if (Date.now() - parseInt(ts) > 15 * 60 * 1000) return null;
+    return userId;
+  } catch {
+    return null;
+  }
+}
 
 function replaceTemplateVariables(template: string, variables: Record<string, string>): string {
   let result = template;
@@ -307,26 +333,34 @@ export async function registerRoutes(
     }
   });
 
-  // Get Instagram OAuth URL (ensures consistent redirect URI)
-  app.get("/api/instagram/oauth/url", protectedRoute, (req, res) => {
-    const callbackUrl = getInstagramCallbackUrl(req);
-    
-    const clientId = process.env.INSTAGRAM_CLIENT_ID;
-    const scope = "instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish,instagram_business_manage_insights";
-    
-    const authUrl = `https://www.instagram.com/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(callbackUrl)}&scope=${scope}&response_type=code`;
-    
-    res.json({ 
-      authUrl, 
-      callbackUrl,
-      clientId 
-    });
+  // Get Instagram OAuth URL — generates signed state token for serverless-safe callback
+  app.get("/api/instagram/oauth/url", protectedRoute, async (req, res) => {
+    try {
+      const auth = req.auth();
+      const clerkId = auth?.userId;
+      if (!clerkId) return res.status(401).json({ message: "Unauthorized" });
+
+      let user = await storage.getUserByClerkId(clerkId);
+      if (!user) {
+        user = await storage.createUser({ clerkId, email: `user-${clerkId}@instaflow.local` });
+      }
+
+      const state = generateOAuthState(user.id.toString());
+      const callbackUrl = getInstagramCallbackUrl(req);
+      const clientId = process.env.INSTAGRAM_CLIENT_ID || "1309478164403067";
+      const scope = "instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish,instagram_business_manage_insights";
+      const authUrl = `https://www.instagram.com/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(callbackUrl)}&scope=${scope}&response_type=code&state=${encodeURIComponent(state)}`;
+
+      res.json({ authUrl, callbackUrl, clientId });
+    } catch (err: any) {
+      res.status(500).json({ message: err.message });
+    }
   });
 
-  // Instagram OAuth callback endpoint
-  app.get("/api/instagram/oauth/callback", clerk, async (req, res) => {
+  // Instagram OAuth callback endpoint — no Clerk session required, uses signed state token
+  app.get("/api/instagram/oauth/callback", async (req, res) => {
     try {
-      const { code, error, error_reason } = req.query;
+      const { code, error, error_reason, state } = req.query;
 
       if (error) {
         const errorValue = Array.isArray(error_reason) ? error_reason[0] : (error_reason || error);
@@ -338,59 +372,66 @@ export async function registerRoutes(
         return res.redirect("/settings?error=no_code");
       }
 
-      // Get the authenticated user from Clerk session
-      const auth = req.auth();
-      const clerkId = auth.userId;
+      // Resolve user via state token (primary) or Clerk session (fallback)
+      let user = null;
 
-      if (!clerkId) {
-        return res.redirect("/auth");
+      if (state && typeof state === 'string') {
+        const userId = verifyOAuthState(state);
+        if (userId) {
+          user = await storage.getUser(userId);
+          console.log("[OAuth] Resolved user via state token:", userId);
+        }
       }
 
-      let user = await storage.getUserByClerkId(clerkId);
       if (!user) {
-        // Create user if doesn't exist
-        user = await storage.createUser({
-          clerkId,
-          email: `user-${clerkId}@instaflow.local`
-        });
+        // Fallback: try Clerk session (works in non-serverless environments)
+        try {
+          const auth = (req as any).auth?.();
+          const clerkId = auth?.userId;
+          if (clerkId) {
+            user = await storage.getUserByClerkId(clerkId);
+            if (!user) {
+              user = await storage.createUser({ clerkId, email: `user-${clerkId}@instaflow.local` });
+            }
+            console.log("[OAuth] Resolved user via Clerk session:", clerkId);
+          }
+        } catch {}
       }
 
-      // Exchange code for token - use centralized callback URL
+      if (!user) {
+        console.error("[OAuth] Could not identify user — state token missing or expired");
+        return res.redirect("/sign-in?redirect_url=/settings");
+      }
+
+      // Exchange code for access token
       const callbackUrl = getInstagramCallbackUrl(req);
-      
-      console.log("Instagram OAuth callback URL:", callbackUrl);
+      console.log("[OAuth] Exchanging code, callbackUrl:", callbackUrl);
       const tokenData = await exchangeCodeForToken(code as string, callbackUrl);
 
-      // Try to get long-lived token, but fall back to short-lived if it fails
+      // Upgrade to long-lived token if possible
       let accessToken = tokenData.access_token;
-      let expiresIn = 3600; // Default 1 hour for short-lived tokens
-      
+      let expiresIn = 3600;
       try {
         const longLivedToken = await getLongLivedToken(tokenData.access_token);
         accessToken = longLivedToken.access_token;
-        expiresIn = longLivedToken.expires_in || 5184000; // ~60 days for long-lived
-        console.log("Successfully obtained long-lived token");
-      } catch (longTokenError: any) {
-        console.log("Could not get long-lived token, using short-lived token:", longTokenError?.message);
-        // Continue with short-lived token - it's still valid for 1 hour
+        expiresIn = longLivedToken.expires_in || 5184000;
+        console.log("[OAuth] Got long-lived token, expires in:", expiresIn);
+      } catch (e: any) {
+        console.log("[OAuth] Using short-lived token:", e?.message);
       }
 
-      // Get user info
+      // Fetch Instagram user info
       const userInfo = await getInstagramUserInfo(accessToken, tokenData.user_id.toString());
+      console.log("[OAuth] Instagram user:", userInfo.username);
 
-      // Check if this account was previously deactivated (disconnected)
+      // Reactivate deactivated account or upsert new one
       const deactivatedAccount = await storage.getDeactivatedInstagramAccount(user.id, userInfo.id);
-      
       if (deactivatedAccount) {
-        // Reactivate the existing account
         await storage.reactivateInstagramAccount(deactivatedAccount.id, accessToken, expiresIn);
-        console.log(`Reactivated Instagram account: ${userInfo.username}`);
-        
-        // Check for backed up automations and restore them
+        console.log("[OAuth] Reactivated account:", userInfo.username);
+
         const backup = await storage.getAutomationBackup(user.id, userInfo.id);
-        if (backup && backup.automationData && Array.isArray(backup.automationData)) {
-          console.log(`Restoring ${backup.automationData.length} automations from backup`);
-          
+        if (backup?.automationData && Array.isArray(backup.automationData)) {
           for (const autoData of backup.automationData) {
             await storage.createAutomation({
               userId: user.id,
@@ -400,29 +441,26 @@ export async function registerRoutes(
               description: autoData.description,
               config: autoData.config,
               stats: autoData.stats,
-              isActive: false, // Start as inactive, user can re-enable
+              isActive: false,
             });
           }
-          
-          // Delete the backup after successful restore
           await storage.deleteAutomationBackup(user.id, userInfo.id);
-          console.log("Automations restored and backup cleared");
+          console.log("[OAuth] Restored automations from backup");
         }
       } else {
-        // Save new account to database (upsert to prevent duplicates)
         await storage.upsertInstagramAccount({
           userId: user.id,
           instagramUserId: userInfo.id,
           username: userInfo.username,
-          accessToken: accessToken,
-          expiresIn: expiresIn
+          accessToken,
+          expiresIn,
         });
+        console.log("[OAuth] Saved new Instagram account:", userInfo.username);
       }
 
-      // Redirect back to settings with success
       res.redirect("/settings?success=instagram_connected");
     } catch (error: any) {
-      console.error("Instagram OAuth callback error:", error);
+      console.error("[OAuth] Callback error:", error);
       res.redirect(`/settings?error=${encodeURIComponent(error?.message || "Connection failed")}`);
     }
   });

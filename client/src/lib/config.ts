@@ -1,4 +1,4 @@
-export const CLERK_PUBLISHABLE_KEY = "pk_test_bGlrZWQtZ29vc2UtNjMuY2xlcmsuYWNjb3VudHMuZGV2JA";
+export const CLERK_PUBLISHABLE_KEY = "pk_test_bWF0dXJlLWhhbXN0ZXItMS5jbGVyay5hY2NvdW50cy5kZXYk";
 
 export const INSTAGRAM_CONFIG = {
   clientId: "1309478164403067",

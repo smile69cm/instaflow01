@@ -3,10 +3,10 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useUser } from "@clerk/clerk-react";
 import { 
   Instagram,
-  LogOut,
   Copy,
   Check,
-  AlertCircle
+  AlertCircle,
+  Loader2
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,6 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import { useApiClient } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
-import { INSTAGRAM_CONFIG } from "@/lib/config";
 
 export default function Settings() {
   const api = useApiClient();
@@ -27,6 +26,7 @@ export default function Settings() {
   const queryClient = useQueryClient();
   const [copied, setCopied] = useState(false);
   const [disconnecting, setDisconnecting] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
 
   const { data: instagramAccounts = [] } = useQuery({
     queryKey: ["instagram-accounts"],
@@ -37,18 +37,11 @@ export default function Settings() {
     mutationFn: (accountId: string) => api.delete(`/instagram/accounts/${accountId}`),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["instagram-accounts"] });
-      toast({
-        title: "Success",
-        description: "Instagram account disconnected successfully",
-      });
+      toast({ title: "Success", description: "Instagram account disconnected successfully" });
       setDisconnecting(null);
     },
     onError: (error: any) => {
-      toast({
-        title: "Error",
-        description: error?.message || "Failed to disconnect account",
-        variant: "destructive",
-      });
+      toast({ title: "Error", description: error?.message || "Failed to disconnect account", variant: "destructive" });
       setDisconnecting(null);
     },
   });
@@ -70,20 +63,24 @@ export default function Settings() {
     }
   };
 
-  const handleConnectInstagram = () => {
-    const clientId = INSTAGRAM_CONFIG.clientId;
-    if (!clientId) {
+  const handleConnectInstagram = async () => {
+    setConnecting(true);
+    try {
+      const data = await api.get("/instagram/oauth/url");
+      if (data?.authUrl) {
+        window.location.href = data.authUrl;
+      } else {
+        throw new Error("No auth URL returned");
+      }
+    } catch (err: any) {
+      console.error("Failed to get OAuth URL:", err);
       toast({
-        title: "Configuration Error",
-        description: "Instagram Client ID is not configured.",
+        title: "Connection Error",
+        description: err?.message || "Could not initiate Instagram connection. Make sure you are logged in.",
         variant: "destructive",
       });
-      return;
+      setConnecting(false);
     }
-
-    const scope = INSTAGRAM_CONFIG.scope;
-    const authUrl = `https://www.instagram.com/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${scope}&response_type=code`;
-    window.location.href = authUrl;
   };
 
   return (
@@ -109,12 +106,7 @@ export default function Settings() {
                   <p className="text-sm mb-2">Add this exact URL to your Meta App's "Valid OAuth Redirect URIs":</p>
                   <div className="flex items-center gap-2 bg-white rounded-md p-2 border">
                     <code className="text-xs flex-1 break-all" data-testid="text-redirect-uri">{redirectUri}</code>
-                    <Button 
-                      variant="ghost" 
-                      size="sm" 
-                      onClick={handleCopyRedirectUri}
-                      data-testid="button-copy-redirect-uri"
-                    >
+                    <Button variant="ghost" size="sm" onClick={handleCopyRedirectUri} data-testid="button-copy-redirect-uri">
                       {copied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
                     </Button>
                   </div>
@@ -133,8 +125,8 @@ export default function Settings() {
                         <p className="text-sm text-muted-foreground">Connected via Instagram Graph API</p>
                       </div>
                     </div>
-                    <Button 
-                      variant="outline" 
+                    <Button
+                      variant="outline"
                       className="text-destructive hover:text-destructive hover:bg-destructive/10 border-destructive/20"
                       onClick={() => handleDisconnect(account.id)}
                       disabled={disconnecting === account.id}
@@ -150,14 +142,19 @@ export default function Settings() {
                   <p className="mb-4">No Instagram accounts connected</p>
                 </div>
               )}
-              <Button 
-                variant="outline" 
-                className="w-full border-dashed" 
+
+              <Button
+                variant="outline"
+                className="w-full border-dashed"
                 onClick={handleConnectInstagram}
+                disabled={connecting}
                 data-testid="button-connect-instagram"
               >
-                <Instagram className="mr-2 h-4 w-4" />
-                Connect Instagram Account
+                {connecting ? (
+                  <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Connecting...</>
+                ) : (
+                  <><Instagram className="mr-2 h-4 w-4" /> Connect Instagram Account</>
+                )}
               </Button>
             </CardContent>
           </Card>
