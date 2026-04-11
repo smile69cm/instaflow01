@@ -548,6 +548,80 @@ export async function registerRoutes(
     }
   });
 
+  // Connect Instagram account using a direct access token (from Meta Developer Console)
+  app.post("/api/instagram/connect/token", protectedRoute, async (req, res) => {
+    try {
+      const { accessToken } = req.body;
+      if (!accessToken || typeof accessToken !== "string" || accessToken.trim().length < 20) {
+        return res.status(400).json({ message: "A valid access token is required" });
+      }
+
+      const auth = req.auth();
+      const clerkId = auth.userId;
+      const user = await storage.getUserByClerkId(clerkId!);
+      if (!user) return res.status(404).json({ message: "User not found" });
+
+      const token = accessToken.trim();
+
+      // Try to upgrade to a long-lived token first
+      let finalToken = token;
+      let expiresIn = 3600;
+      try {
+        const longLived = await getLongLivedToken(token);
+        finalToken = longLived.access_token;
+        expiresIn = longLived.expires_in || 5184000;
+        console.log("[TokenConnect] Upgraded to long-lived token, expires in:", expiresIn);
+      } catch (e: any) {
+        console.log("[TokenConnect] Could not upgrade token, using as-is:", e?.message);
+      }
+
+      // Fetch Instagram user info from the token
+      const userInfo = await getInstagramUserInfo(finalToken, "me");
+      if (!userInfo?.id || !userInfo?.username) {
+        return res.status(400).json({ message: "Could not retrieve Instagram account info from this token. Make sure it is a valid Instagram user access token." });
+      }
+
+      console.log("[TokenConnect] Connecting account:", userInfo.username, userInfo.id);
+
+      // Reactivate if previously disconnected, otherwise upsert
+      const deactivated = await storage.getDeactivatedInstagramAccount(user.id, userInfo.id);
+      if (deactivated) {
+        await storage.reactivateInstagramAccount(deactivated.id, finalToken, expiresIn);
+        const backup = await storage.getAutomationBackup(user.id, userInfo.id);
+        if (backup?.automationData && Array.isArray(backup.automationData)) {
+          for (const autoData of backup.automationData) {
+            await storage.createAutomation({
+              userId: user.id,
+              instagramAccountId: deactivated.id,
+              type: autoData.type,
+              title: autoData.title,
+              description: autoData.description,
+              config: autoData.config,
+              stats: autoData.stats,
+              isActive: false,
+            });
+          }
+          await storage.deleteAutomationBackup(user.id, userInfo.id);
+        }
+        return res.json({ username: userInfo.username, id: deactivated.id });
+      }
+
+      const account = await storage.upsertInstagramAccount({
+        userId: user.id,
+        instagramUserId: userInfo.id,
+        username: userInfo.username,
+        accessToken: finalToken,
+        expiresIn,
+      });
+
+      res.json({ username: userInfo.username, id: account.id });
+    } catch (error: any) {
+      const detail = error?.response?.data?.error?.message || error?.message || "Failed to connect account";
+      console.error("[TokenConnect] Error:", detail);
+      res.status(500).json({ message: detail });
+    }
+  });
+
   // ========================================
   // AUTOMATION ROUTES
   // ========================================
