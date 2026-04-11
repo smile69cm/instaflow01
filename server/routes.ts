@@ -1081,10 +1081,14 @@ export async function registerRoutes(
                   };
                   
                   let processedMessage = replaceTemplateVariables(messageTemplate, templateVars);
-                  
-                  // Format links as prominent buttons
-                  if (links.length > 0) {
-                    processedMessage += formatLinksAsButtons(links);
+
+                  // Separate button links from plain text links
+                  const hasButtonLinks = links.some((l: any) => l.isButton && l.label);
+                  const plainLinks = links.filter((l: any) => !l.isButton || !l.label);
+
+                  // Append only plain (non-button) links as text
+                  if (plainLinks.length > 0) {
+                    processedMessage += formatLinksAsButtons(plainLinks);
                   }
                   
                   // Apply delay if configured
@@ -1112,19 +1116,46 @@ export async function registerRoutes(
                     
                     let dmSent = false;
                     
-                    // Try to send private reply via DM (Instagram allows this for all commenters)
+                    // Try to send DM with button support when button links are configured
                     try {
-                      console.log("Sending DM to commenter:", commenterUsername);
-                      await sendPrivateReply(
-                        accessToken,
-                        igBusinessId,
-                        commentData.id,
-                        processedMessage
-                      );
-                      dmSent = true;
-                      console.log("DM sent successfully to", commenterUsername);
+                      if (hasButtonLinks && commenterUserId) {
+                        // Send as Generic Template with clickable buttons using the commenter's user ID
+                        console.log("Sending button DM to commenter:", commenterUsername);
+                        await sendDirectMessageWithButtons({
+                          accessToken,
+                          recipientId: commenterUserId,
+                          message: processedMessage,
+                          links,
+                          igBusinessAccountId: account.igBusinessAccountId || undefined,
+                          pageAccessToken: account.pageAccessToken || undefined,
+                        });
+                        dmSent = true;
+                        console.log("Button DM sent successfully to", commenterUsername);
+                      } else {
+                        // No button links — use private reply (links already appended as text above)
+                        console.log("Sending DM to commenter:", commenterUsername);
+                        await sendPrivateReply(
+                          accessToken,
+                          igBusinessId,
+                          commentData.id,
+                          processedMessage
+                        );
+                        dmSent = true;
+                        console.log("DM sent successfully to", commenterUsername);
+                      }
                     } catch (dmErr: any) {
-                      console.log("DM could not be sent:", dmErr?.response?.data?.error?.message || dmErr?.message);
+                      console.log("DM send failed, trying fallback:", dmErr?.response?.data?.error?.message || dmErr?.message);
+                      // Fallback: if button DM failed, try plain private reply with links as text
+                      if (hasButtonLinks) {
+                        try {
+                          const fallbackMsg = processedMessage + formatLinksAsButtons(links.filter((l: any) => l.isButton && l.label));
+                          await sendPrivateReply(accessToken, igBusinessId, commentData.id, fallbackMsg);
+                          dmSent = true;
+                          console.log("Fallback plain DM sent to", commenterUsername);
+                        } catch (fallErr: any) {
+                          console.log("Fallback DM also failed:", fallErr?.response?.data?.error?.message || fallErr?.message);
+                        }
+                      }
                     }
                     
                     // Send public comment reply if enabled (regardless of DM status)
