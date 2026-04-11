@@ -1,6 +1,7 @@
 import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "../server/routes";
 import { createServer } from "http";
+import crypto from "crypto";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -21,7 +22,7 @@ app.use(
 
 app.use(express.urlencoded({ extended: false }));
 
-// Health check endpoints - before any other middleware, no auth needed
+// Health check endpoints — before any other middleware, no auth needed
 app.route("/api/health")
   .get((_req, res) => { res.json({ status: "ok", timestamp: new Date().toISOString() }); })
   .head((_req, res) => { res.status(200).end(); });
@@ -32,6 +33,31 @@ app.route("/health")
 
 app.all("/ping", (req, res) => {
   req.method === "HEAD" ? res.status(200).end() : res.send("pong");
+});
+
+// ========================================================
+// INSTAGRAM WEBHOOK VERIFICATION — must be BEFORE Clerk
+// Meta sends unauthenticated GET requests to verify the webhook
+// ========================================================
+app.get("/api/webhooks/instagram", (req, res) => {
+  const mode = req.query["hub.mode"];
+  const token = req.query["hub.verify_token"];
+  const challenge = req.query["hub.challenge"];
+  const expected = process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN;
+
+  console.log("[Webhook] Verification attempt:", {
+    mode,
+    tokenMatch: token === expected,
+    expected: expected ? `${String(expected).slice(0, 4)}...` : "NOT SET",
+  });
+
+  if (mode === "subscribe" && token === expected) {
+    console.log("[Webhook] Verified — responding with challenge");
+    res.status(200).send(challenge);
+  } else {
+    console.warn("[Webhook] FAILED — returning 403");
+    res.sendStatus(403);
+  }
 });
 
 // Logging middleware
@@ -52,7 +78,6 @@ const httpServer = createServer(app);
 let initialized = false;
 const initPromise = registerRoutes(httpServer, app)
   .then(() => {
-    // Error handler must be registered AFTER all routes
     app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
       const status = err.status || err.statusCode || 500;
       const message = err.message || "Internal Server Error";
