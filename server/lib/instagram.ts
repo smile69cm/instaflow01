@@ -81,7 +81,8 @@ export function getFacebookCallbackUrl(req: Request): string {
     host.includes(".replit.dev") ||
     host.includes(".replit.app") ||
     host.includes(".vercel.app") ||
-    host.includes(".now.sh");
+    host.includes(".now.sh") ||
+    host.includes(".onrender.com");
   const protocol = isSecure ? "https" : req.protocol;
   return `${protocol}://${host}/api/facebook/oauth/callback`;
 }
@@ -145,7 +146,8 @@ export function getInstagramCallbackUrl(req: Request): string {
     host.includes(".replit.dev") ||
     host.includes(".replit.app") ||
     host.includes(".vercel.app") ||
-    host.includes(".now.sh");
+    host.includes(".now.sh") ||
+    host.includes(".onrender.com");
   const protocol = isSecure ? "https" : req.protocol;
   return `${protocol}://${host}/api/instagram/oauth/callback`;
 }
@@ -164,13 +166,25 @@ export async function exchangeCodeForToken(code: string, redirectUri: string): P
   params.append("redirect_uri", redirectUri);
   params.append("code", code);
 
-  const response = await axios.post(INSTAGRAM_TOKEN_URL, params, {
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded"
-    }
-  });
+  console.log("[exchangeCodeForToken] Using redirect_uri:", redirectUri);
+  console.log("[exchangeCodeForToken] client_id:", process.env.INSTAGRAM_CLIENT_ID ? "set" : "MISSING");
+  console.log("[exchangeCodeForToken] client_secret:", process.env.INSTAGRAM_CLIENT_SECRET ? "set" : "MISSING");
 
-  return response.data;
+  try {
+    const response = await axios.post(INSTAGRAM_TOKEN_URL, params, {
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded"
+      }
+    });
+    return response.data;
+  } catch (error: any) {
+    // Extract Instagram's actual error message from the response body
+    const igError = error?.response?.data;
+    const detail = igError?.error_message || igError?.error?.message || igError?.message || JSON.stringify(igError);
+    const status = error?.response?.status;
+    console.error(`[exchangeCodeForToken] Failed (${status}):`, igError);
+    throw new Error(`Instagram token exchange failed (${status}): ${detail}`);
+  }
 }
 
 export async function getInstagramUserInfo(accessToken: string, userId: string) {
