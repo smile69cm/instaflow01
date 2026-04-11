@@ -7,7 +7,9 @@ import { generateContent, generateAutoReply } from "./lib/openai";
 import { exchangeCodeForToken, getInstagramUserInfo, getLongLivedToken, refreshLongLivedToken, getInstagramCallbackUrl, getUserMedia, sendPrivateReply, getCommentDetails, getFacebookCallbackUrl, exchangeFacebookCodeForToken, getFacebookLongLivedToken, getFacebookPages, getInstagramBusinessAccount, replyToComment, sendDirectMessage, sendDirectMessageWithButtons, lookupInstagramUserId, type DMLink } from "./lib/instagram";
 
 function getStateSecret(): string {
-  return process.env.INSTAGRAM_CLIENT_SECRET || process.env.CLERK_SECRET_KEY || "instaflow-state-secret";
+  const secret = process.env.INSTAGRAM_CLIENT_SECRET || process.env.CLERK_SECRET_KEY;
+  if (!secret) throw new Error("No signing secret available — set INSTAGRAM_CLIENT_SECRET or CLERK_SECRET_KEY");
+  return secret;
 }
 
 function generateOAuthState(userId: string): string {
@@ -347,7 +349,8 @@ export async function registerRoutes(
 
       const state = generateOAuthState(user.id.toString());
       const callbackUrl = getInstagramCallbackUrl(req);
-      const clientId = process.env.INSTAGRAM_CLIENT_ID || "1309478164403067";
+      const clientId = process.env.INSTAGRAM_CLIENT_ID;
+      if (!clientId) return res.status(500).json({ message: "INSTAGRAM_CLIENT_ID is not configured" });
       const scope = "instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish,instagram_business_manage_insights";
       const authUrl = `https://www.instagram.com/oauth/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(callbackUrl)}&scope=${scope}&response_type=code&state=${encodeURIComponent(state)}`;
 
